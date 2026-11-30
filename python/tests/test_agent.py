@@ -14,7 +14,15 @@ from typing import Any
 import horismos
 import pytest
 from horismos import Agent, Ontology, World, _horismos
-from horismos.bridges import JevBridge, MockBridge, OpenRouterBridge, PropertyHint, compiled
+from horismos.bridges import (
+    DecisionsBridge,
+    JevBridge,
+    MockBridge,
+    ModelLimits,
+    OpenRouterBridge,
+    PropertyHint,
+    compiled,
+)
 
 from .conftest import REPO, SNOMED, TRIAGE
 
@@ -344,6 +352,82 @@ def test_jev_bridges_construct_and_report_their_model() -> None:
 def test_an_unknown_jev_transport_is_refused() -> None:
     with pytest.raises(horismos.HorismosBridgeError, match="unknown Jev transport"):
         JevBridge("carrier-pigeon")  # type: ignore[arg-type]
+
+
+@needs_jev
+def test_decisions_bridges_carry_their_own_label() -> None:
+    assert (
+        DecisionsBridge("openrouter", label="clef", model="cloudflare/clef").id
+        == "clef:cloudflare/clef"
+    )
+    local = DecisionsBridge(
+        "system_one",
+        label="local",
+        model="decider-1",
+        base_url="http://127.0.0.1:8000",
+        path="/v1/systemone",
+        auth="header",
+        auth_header="api-key",
+        key_env="LOCAL_DECISIONS_API_KEY",
+        limits=ModelLimits(max_questions=64, usd_per_mtok=0.02, price_basis="list-2026-11-26"),
+    )
+    assert local.id == "local:decider-1"
+    assert repr(local) == "DecisionsBridge(id='local:decider-1')"
+
+
+@needs_jev
+def test_a_decisions_refusal_takes_the_fallback_edge_and_never_leaks_the_key(
+    tmp_path: Path,
+) -> None:
+    # The same numeric refusal Jev makes, from a generic bridge bound through
+    # the agent: refused by name before any key is used or request sent.
+    path = tmp_path / "vitals.ttl"
+    path.write_text(VITALS)
+    world = World(Ontology.load(path))
+    secret = "sk-not-a-real-key-0123456789"
+    bridge = DecisionsBridge(
+        "system_one",
+        label="local",
+        model="decider-1",
+        base_url="http://127.0.0.1:9",
+        path="/v1/decisions",
+        api_key=secret,
+    )
+    result = Agent(world, workflow=":ReadVitals", bridges={"local": bridge}).run(
+        "HR 128", run_id="r", now=NOW
+    )
+
+    assert result.terminal == ":Review"
+    assert result.fallback_taken
+    assert world.instances(":Vitals") == []
+    assert secret not in json.dumps(result.trace)
+    assert secret not in repr(bridge)
+
+
+@needs_jev
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"transport": "carrier-pigeon"}, "unknown decisions transport"),
+        ({"transport": "system_one"}, "needs both base_url and path"),
+        ({"transport": "openrouter", "base_url": "http://x"}, "configure only"),
+        (
+            {"transport": "system_one", "base_url": "http://x", "path": "/", "auth": "header"},
+            "needs auth_header",
+        ),
+        (
+            {"transport": "system_one", "base_url": "http://x", "path": "/", "auth_header": "k"},
+            "auth_header goes with",
+        ),
+        (
+            {"transport": "openrouter", "limits": ModelLimits(usd_per_mtok=0.1)},
+            "price_basis",
+        ),
+    ],
+)
+def test_a_misconfigured_decisions_bridge_is_refused(kwargs: dict[str, Any], match: str) -> None:
+    with pytest.raises(horismos.HorismosBridgeError, match=match):
+        DecisionsBridge(label="x", model="m", **kwargs)
 
 
 @pytest.mark.skipif("openrouter" not in compiled(), reason="built without bridges-openrouter")

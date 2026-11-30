@@ -44,6 +44,7 @@ Model identifiers in the ontology are prefix-routed, exactly as in sigil-lang:
 | `onnx:` | ONNX Runtime | edge/embedded |
 | `python:` | Any Python callable | escape hatch, custom models |
 | `jev:` | TypeSafe Jev, `text → decisions` | typed answers only — no text output, so perception and proposal but never narration |
+| *a deployment-chosen label* | Any other `text → decisions` model on the same wire protocol (`DecisionsBridge`) | the `jev:` contract unchanged; the deployment names the label, so the trace reads `label:model`, and declares the model's limits and price |
 | `mock:` | Deterministic mock | **tests and CI run on this — zero API keys** |
 
 ```python
@@ -142,6 +143,36 @@ certainties when the runtime compares against `horis:confidence`.
 The RDFS-plus profile has no vocabulary for "this enum is ordered" or for
 question wording, and neither is invented for this bridge. A deployment supplies
 both alongside the Bridge instance.
+
+**The same protocol from other decision models.** Jev's wire protocol is not
+Jev's alone: other `text → decisions` models accept the same request and return
+the same answers, through OpenRouter's Decisions endpoint, natively, or from a
+self-hosted server. `DecisionsBridge`, compiled in wherever `JevBridge` is (which
+is the same bridge preset to Jev), speaks it to any of them: over OpenRouter, over
+TypeSafe, or at any base URL and path, with the key sent as a bearer token, in a
+named header, or — for a keyless local server — not at all. Everything above
+holds unchanged: the mapping, both refusals, the weakest-answer confidence, the
+refused narration. What differs per model is declared with the bridge rather than
+assumed from Jev:
+
+- **a label**, which becomes the trace prefix, so a call is recorded as
+  `label:model` under the family the deployment named, not under `jev:`;
+- **the model's limits** — options per `choice`, levels per `score`, questions per
+  call — checked before anything is sent, so a schema over them is refused by name
+  rather than trimmed or rejected by the server;
+- **a fallback price** for a response that reports no cost of its own. A model with
+  none configured records no cost, and says so in the call's price basis, rather
+  than borrowing Jev's.
+
+A provider may decline a question with a `refusal` answer. The call then fails as
+a refusal naming the question, and the step takes its fallback edge like any
+other Bridge error. The confidence the runtime compares against the step's
+threshold is still the answer's own `confidence` where it has one, which each
+vendor defines for itself; the probability the answer gave its chosen option is
+recorded beside it in the call's audit metadata, so the two can be compared after
+the fact. Over OpenRouter, both bridges ask by default to be routed only to
+zero-data-retention endpoints that do not collect data, and a deployment can turn
+that off.
 
 Worked end to end in `crates/horismos-bridges/examples/jev_vte_demo.rs`
 (`make demo-jev`, `make demo-jev-live`) and, from Python through a declared workflow,

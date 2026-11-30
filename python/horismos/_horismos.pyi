@@ -160,6 +160,27 @@ class JevBridge:
     @property
     def id(self) -> str: ...
 
+# Present only in a build with the `bridges-jev` feature (the published wheel).
+@final
+class DecisionsBridge:
+    def __init__(
+        self,
+        transport: str,
+        label: str,
+        model: str,
+        base_url: str | None,
+        path: str | None,
+        auth: str,
+        auth_header: str | None,
+        key_env: str | None,
+        api_key: str | None,
+        hints: list[tuple[str, str | None, str | None, str | None, bool]],
+        limits: tuple[int | None, tuple[int, int] | None, int | None, float | None, str | None],
+        zdr: bool,
+    ) -> None: ...
+    @property
+    def id(self) -> str: ...
+
 # Present only in a build with the `bridges-openrouter` feature (the published wheel).
 @final
 class OpenRouterBridge:

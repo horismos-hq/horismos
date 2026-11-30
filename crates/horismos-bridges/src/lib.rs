@@ -11,7 +11,11 @@ pub mod mock;
 
 #[cfg(feature = "bridges-anthropic")]
 pub mod anthropic;
-#[cfg(feature = "bridges-jev")]
+#[cfg(feature = "bridges-decisions")]
+pub mod decisions;
+// Jev is a preset of the decisions bridge, so it compiles with it; the
+// `bridges-jev` feature is an alias for `bridges-decisions`.
+#[cfg(feature = "bridges-decisions")]
 pub mod jev;
 #[cfg(feature = "bridges-onnx")]
 pub mod onnx;
