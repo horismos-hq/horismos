@@ -11,10 +11,11 @@ the step's ``horis:fallback`` edge on low confidence or on any bridge error,
 and asserts accepted instances through the validation gate with perception
 provenance. There is no public way to call a bridge directly.
 
-``MockBridge`` is always available. ``JevBridge`` and ``OpenRouterBridge``
-are compiled into the published wheel; a build from source made without their
-``bridges-*`` features refuses to construct them, in domain terms.
-:func:`compiled` says which are present.
+``MockBridge`` is always available. ``JevBridge``, ``DecisionsBridge`` and
+``OpenRouterBridge`` are compiled into the published wheel; a build from source
+made without their ``bridges-*`` features refuses to construct them, in domain
+terms. :func:`compiled` says which are present (``DecisionsBridge`` is compiled
+exactly when ``"jev"`` is, since Jev is a preset of it).
 """
 
 from __future__ import annotations
@@ -59,6 +60,23 @@ class PropertyHint:
     when_true: str | None = None
     when_false: str | None = None
     ordinal: bool = False
+
+
+@final
+@dataclass(frozen=True)
+class ModelLimits:
+    """What one decision model accepts and costs, checked before any request
+    is sent (doc 08 § ``jev:``). ``None`` keeps the protocol's reference value:
+    a ``choice`` of at most 255 options, a ``score`` of 2-10 levels, no cap on
+    questions per call. ``usd_per_mtok`` and ``price_basis`` (where the price
+    came from) go together and price a response that reports no cost of its
+    own; without them such a call records no cost rather than an estimate."""
+
+    max_choice: int | None = None
+    score_levels: tuple[int, int] | None = None
+    max_questions: int | None = None
+    usd_per_mtok: float | None = None
+    price_basis: str | None = None
 
 
 def _hint_rows(
@@ -161,6 +179,75 @@ class JevBridge:
 
 
 @final
+class DecisionsBridge:
+    """Any text → decisions model that speaks the System One protocol (doc 08
+    § ``jev:``), with the same schema mapping, refusals and confidence reading
+    as :class:`JevBridge`, which is this bridge preset to Jev. ``label`` is the
+    trace prefix, so ``id`` is ``"{label}:{model}"``.
+
+    ``transport`` is ``"openrouter"`` (OpenRouter's Decisions endpoint,
+    ``OPENROUTER_API_KEY``), ``"typesafe"`` (``TYPESAFE_API_KEY``), or
+    ``"system_one"``: any other endpoint serving the same body, at
+    ``base_url`` + ``path``, with its key read from ``key_env`` (or its
+    ``_FILE`` variant) and sent as ``auth`` says — ``"bearer"``, ``"header"``
+    (raw, in ``auth_header``), or ``"none"`` for a keyless local server.
+    ``api_key`` takes precedence over the environment and is never echoed
+    into a repr or a trace. On OpenRouter, ``zdr`` (on by default) asks for
+    zero-data-retention routing.
+    """
+
+    __slots__ = ("_native",)
+
+    def __init__(
+        self,
+        transport: Literal["openrouter", "typesafe", "system_one"],
+        *,
+        label: str,
+        model: str,
+        base_url: str | None = None,
+        path: str | None = None,
+        auth: Literal["bearer", "header", "none"] = "bearer",
+        auth_header: str | None = None,
+        key_env: str | None = None,
+        api_key: str | None = None,
+        hints: Mapping[str, PropertyHint] | None = None,
+        limits: ModelLimits | None = None,
+        zdr: bool = True,
+    ) -> None:
+        native = getattr(_horismos, "DecisionsBridge", None)
+        if native is None:
+            raise _not_compiled("DecisionsBridge", "bridges-jev")
+        lim = limits or ModelLimits()
+        self._native = native(
+            transport,
+            label,
+            model,
+            base_url,
+            path,
+            auth,
+            auth_header,
+            key_env,
+            api_key,
+            _hint_rows(hints),
+            (
+                lim.max_choice,
+                lim.score_levels,
+                lim.max_questions,
+                lim.usd_per_mtok,
+                lim.price_basis,
+            ),
+            zdr,
+        )
+
+    @property
+    def id(self) -> str:
+        return str(self._native.id)
+
+    def __repr__(self) -> str:
+        return f"DecisionsBridge(id={self.id!r})"
+
+
+@final
 class OpenRouterBridge:
     """Any OpenRouter-routed chat model, forced into the derived schema
     through a tool call (doc 08). The key is read from
@@ -192,13 +279,15 @@ class OpenRouterBridge:
         return f"OpenRouterBridge(id={self.id!r})"
 
 
-Bridge = MockBridge | JevBridge | OpenRouterBridge
+Bridge = MockBridge | JevBridge | DecisionsBridge | OpenRouterBridge
 """Any bridge :class:`horismos.Agent` accepts."""
 
 __all__ = [
     "Bridge",
+    "DecisionsBridge",
     "JevBridge",
     "MockBridge",
+    "ModelLimits",
     "OpenRouterBridge",
     "PropertyHint",
     "compiled",

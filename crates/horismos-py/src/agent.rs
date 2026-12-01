@@ -105,15 +105,19 @@ pub(crate) struct PyJevBridge {
 #[cfg(feature = "bridges-jev")]
 type HintRow = (String, Option<String>, Option<String>, Option<String>, bool);
 
+/// Applies each flat hint row through `add` — `JevBridge::with_hint` or
+/// `DecisionsBridge::with_hint`, which take the same `PropertyHint`.
 #[cfg(feature = "bridges-jev")]
-fn with_hints(
-    mut bridge: horismos_bridges::jev::JevBridge,
+fn with_hints<B>(
+    mut bridge: B,
     hints: Vec<HintRow>,
-) -> horismos_bridges::jev::JevBridge {
+    add: impl Fn(B, String, horismos_bridges::decisions::PropertyHint) -> B,
+) -> B {
     for (property, instructions, when_true, when_false, ordinal) in hints {
-        bridge = bridge.with_hint(
+        bridge = add(
+            bridge,
             property,
-            horismos_bridges::jev::PropertyHint {
+            horismos_bridges::decisions::PropertyHint {
                 instructions,
                 when_true,
                 when_false,
@@ -159,7 +163,7 @@ impl PyJevBridge {
             bridge = bridge.with_api_key(key);
         }
         Ok(PyJevBridge {
-            inner: Arc::new(with_hints(bridge, hints)),
+            inner: Arc::new(with_hints(bridge, hints, |b, p, h| b.with_hint(p, h))),
         })
     }
 
@@ -171,8 +175,171 @@ impl PyJevBridge {
             inner: Arc::new(with_hints(
                 horismos_bridges::jev::JevBridge::from_env(),
                 hints,
+                |b, p, h| b.with_hint(p, h),
             )),
         }
+    }
+
+    #[getter]
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+}
+
+/// `DecisionsBridge` (compiled with `bridges-jev`, which it shares): any
+/// System One / Decisions-protocol model, under a deployment-chosen label.
+#[cfg(feature = "bridges-jev")]
+#[pyclass(frozen, name = "DecisionsBridge", module = "horismos._horismos")]
+pub(crate) struct PyDecisionsBridge {
+    inner: Arc<horismos_bridges::decisions::DecisionsBridge>,
+}
+
+/// One `ModelLimits`, flat: `(max_choice, (score_min, score_max),
+/// max_questions, usd_per_mtok, price_basis)`; `None` keeps the reference
+/// value, and no price at all.
+#[cfg(feature = "bridges-jev")]
+type LimitsRow = (
+    Option<usize>,
+    Option<(usize, usize)>,
+    Option<usize>,
+    Option<f64>,
+    Option<String>,
+);
+
+#[cfg(feature = "bridges-jev")]
+#[pymethods]
+impl PyDecisionsBridge {
+    /// `transport` is `"openrouter"`, `"typesafe"` or `"system_one"`; only
+    /// `"system_one"` takes `base_url`, `path`, `auth_header` and `key_env`,
+    /// and needs the first two. `auth` is `"bearer"`, `"header"` (the key
+    /// sent raw in `auth_header`) or `"none"`. The key, when given, is held by
+    /// the Rust client only — never echoed into a repr, a trace, or an error.
+    #[new]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        transport: &str,
+        label: String,
+        model: String,
+        base_url: Option<String>,
+        path: Option<String>,
+        auth: &str,
+        auth_header: Option<String>,
+        key_env: Option<String>,
+        api_key: Option<String>,
+        hints: Vec<HintRow>,
+        limits: LimitsRow,
+        zdr: bool,
+    ) -> PyResult<Self> {
+        use horismos_bridges::decisions::{
+            AuthHeader, DecisionsBridge, DecisionsTransport, FallbackPrice, ModelLimits,
+        };
+        let transport = match transport {
+            "openrouter" | "typesafe" => {
+                if base_url.is_some()
+                    || path.is_some()
+                    || auth != "bearer"
+                    || auth_header.is_some()
+                    || key_env.is_some()
+                {
+                    return Err(bridge_err(
+                        py,
+                        format!(
+                            "the {transport:?} transport has a fixed endpoint and bearer key; \
+                             base_url, path, auth, auth_header and key_env configure only the \
+                             \"system_one\" transport"
+                        ),
+                    ));
+                }
+                if transport == "openrouter" {
+                    DecisionsTransport::OpenRouter
+                } else {
+                    DecisionsTransport::TypeSafe
+                }
+            }
+            "system_one" => {
+                let (Some(base_url), Some(path)) = (base_url, path) else {
+                    return Err(bridge_err(
+                        py,
+                        "the \"system_one\" transport needs both base_url and path".to_string(),
+                    ));
+                };
+                let auth = match (auth, auth_header) {
+                    ("bearer", None) => AuthHeader::Bearer,
+                    ("header", Some(header)) => AuthHeader::ApiKey(header),
+                    ("none", None) => AuthHeader::None,
+                    ("bearer" | "none", Some(_)) => {
+                        return Err(bridge_err(
+                            py,
+                            "auth_header goes with auth=\"header\" only".to_string(),
+                        ));
+                    }
+                    ("header", None) => {
+                        return Err(bridge_err(
+                            py,
+                            "auth=\"header\" needs auth_header naming the header the key goes in"
+                                .to_string(),
+                        ));
+                    }
+                    (other, _) => {
+                        return Err(bridge_err(
+                            py,
+                            format!(
+                                "unknown decisions auth {other:?}: expected \"bearer\", \
+                                 \"header\" or \"none\""
+                            ),
+                        ));
+                    }
+                };
+                DecisionsTransport::SystemOne {
+                    base_url,
+                    path,
+                    auth,
+                    key_env: key_env.unwrap_or_default(),
+                }
+            }
+            other => {
+                return Err(bridge_err(
+                    py,
+                    format!(
+                        "unknown decisions transport {other:?}: expected \"openrouter\", \
+                         \"typesafe\" or \"system_one\""
+                    ),
+                ));
+            }
+        };
+        let (max_choice, score_levels, max_questions, usd_per_mtok, price_basis) = limits;
+        let reference = ModelLimits::default();
+        let fallback_price = match (usd_per_mtok, price_basis) {
+            (Some(usd_per_mtok), Some(basis)) => Some(FallbackPrice {
+                usd_per_mtok,
+                basis,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(bridge_err(
+                    py,
+                    "a fallback price needs both usd_per_mtok and the price_basis naming where \
+                     it came from"
+                        .to_string(),
+                ));
+            }
+        };
+        let limits = ModelLimits {
+            max_choice: max_choice.unwrap_or(reference.max_choice),
+            score_levels: score_levels.map_or(reference.score_levels, |(lo, hi)| lo..=hi),
+            max_questions,
+            fallback_price,
+        };
+        let mut bridge = DecisionsBridge::new(transport, label, model)
+            .with_limits(limits)
+            .with_zdr(zdr);
+        if let Some(key) = api_key {
+            bridge = bridge.with_api_key(key);
+        }
+        Ok(PyDecisionsBridge {
+            inner: Arc::new(with_hints(bridge, hints, |b, p, h| b.with_hint(p, h))),
+        })
     }
 
     #[getter]
@@ -223,6 +390,10 @@ fn bridge_of(ob: &Bound<'_, PyAny>) -> PyResult<Arc<dyn Bridge>> {
     #[cfg(feature = "bridges-jev")]
     if let Ok(jev) = ob.cast::<PyJevBridge>() {
         return Ok(jev.get().inner.clone());
+    }
+    #[cfg(feature = "bridges-jev")]
+    if let Ok(decisions) = ob.cast::<PyDecisionsBridge>() {
+        return Ok(decisions.get().inner.clone());
     }
     #[cfg(feature = "bridges-openrouter")]
     if let Ok(openrouter) = ob.cast::<PyOpenRouterBridge>() {
@@ -430,6 +601,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMockBridge>()?;
     #[cfg(feature = "bridges-jev")]
     m.add_class::<PyJevBridge>()?;
+    #[cfg(feature = "bridges-jev")]
+    m.add_class::<PyDecisionsBridge>()?;
     #[cfg(feature = "bridges-openrouter")]
     m.add_class::<PyOpenRouterBridge>()?;
     m.add_class::<PyRunOutcome>()?;

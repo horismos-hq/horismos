@@ -13,8 +13,10 @@ bridges-anthropic = []
 bridges-openai = []
 bridges-onnx = []
 bridges-openrouter = ["dep:litellm-rust", "dep:reqwest"]
-# TypeSafe's Jev (text->decisions) over OpenRouter's Decisions endpoint or
-# TypeSafe's own. Default-OFF, like every TLS-carrying bridge, so a plain
+# Text->decisions models over the System One / Decisions protocol: OpenRouter's
+# Decisions endpoint, TypeSafe's own, or any endpoint serving the same body
+# (`decisions::DecisionsBridge`), with TypeSafe's Jev as a preset
+# (`jev::JevBridge`). Default-OFF, like every TLS-carrying bridge, so a plain
 # `cargo build` of this crate or of `horismos-py` reaches no provider and no
 # TLS stack. The published wheel opts in to both HTTP bridges through
 # `[tool.maturin] features` in pyproject.toml; with them in, its aarch64 build
@@ -22,7 +24,10 @@ bridges-openrouter = ["dep:litellm-rust", "dep:reqwest"]
 # `__ARM_ARCH`), see .github/workflows/release.yml. Reuses the workspace
 # `reqwest` (no second HTTP client); it needs no `litellm-rust`, since the
 # Decisions protocol is not OpenAI-compatible.
-bridges-jev = ["dep:reqwest"]
+bridges-decisions = ["dep:reqwest"]
+# The feature's original name, kept as an alias so pyproject.toml,
+# horismos-py's pass-through and the `make demo-jev*` targets build unchanged.
+bridges-jev = ["bridges-decisions"]
 
 [dependencies]
 horismos-core.workspace = true
@@ -35,7 +40,7 @@ reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Test-only: drives the HTTP bridges' async reqwest calls against a local
-# mock listener (the bridges-openrouter and bridges-jev tests), and gives the
+# mock listener (the bridges-openrouter and bridges-decisions tests), and gives the
 # example binaries their runtime. Never a production dependency — the Bridge
 # trait's async methods run inside whatever runtime the caller (e.g. the demo
 # binary, PRP-004 U14) already owns.
